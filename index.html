@@ -89,16 +89,15 @@ html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font-family
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lights/RectAreaLightUniformsLib.js"></script>
 <script>
-/* ============ НАСТРОЙКИ СТУДИИ И TELEGRAM ============ */
+/* ============ НАСТРОЙКИ СТУДИИ И ПРОКСИ ============ */
 const CONFIG = {
   STUDIO_NAME: 'Polza Detailing',
   CURRENCY: '₽',
   WHATSAPP_NUMBER: '79333364862',
-  
-  // Telegram настройки (без лишних двоеточий)
-  BOT_TOKEN: "9210413405:AAESQ6L0nIJZbRKGLHJfFQa8c5T28s2Qcek",
-  CHAT_ID: "8585397939",
-  USERNAME: "Tychkaqwerty" // запасной вариант для ссылки на Telegram
+
+  // URL вашего Cloudflare Worker (без слэша в конце)
+  WORKER_URL: 'https://polzadetail.mahashev27.workers.dev',
+  USERNAME: 'Tychkaqwerty'
 };
 
 const BODIES = {
@@ -219,7 +218,7 @@ function ext(shape, depth, bev, bs){
   const g = new THREE.ExtrudeGeometry(shape, {depth, bevelEnabled:true, bevelThickness:bev, bevelSize:bs, bevelSegments:3, curveSegments:10});
   g.translate(0,0,-depth/2); return g;
 }
-function roundBox(r, s){ // «подушка»: скруглённый параллелепипед с гладкими нормалями
+function roundBox(r, s){
   const g = new THREE.BoxGeometry(1,1,1,s,s,s), p = g.attributes.position, nr = g.attributes.normal, v = new THREE.Vector3(), c = new THREE.Vector3(), i0 = .5-r;
   for (let i=0;i<p.count;i++){ v.fromBufferAttribute(p,i); c.set(Math.max(-i0,Math.min(i0,v.x)),Math.max(-i0,Math.min(i0,v.y)),Math.max(-i0,Math.min(i0,v.z)));
     v.sub(c).normalize(); nr.setXYZ(i,v.x,v.y,v.z); p.setXYZ(i,c.x+v.x*r,c.y+v.y*r,c.z+v.z*r); }
@@ -494,37 +493,33 @@ function updateModal(){
   return txt;
 }
 function setStatus(msg, ok){ const s = $('#status'); s.textContent = msg; s.style.color = ok ? '#4be3a0' : '#ffb454'; }
-const tgEsc = s => String(s).replace(/([_*`\[])/g, '\\$1');
-function orderMd(name, contact){
-  const c = calc(), b = BODIES[S.body];
-  return [`*Новая заявка — ${tgEsc(CONFIG.STUDIO_NAME)}*`, '',
-    `*Кузов:* ${b.name}`, `*Цвет:* ${COLORS[S.color].name}`, `*Покрытие:* ${S.finish === 'gloss' ? 'Глянец' : 'Матовый сатин'}`,
-    '*Услуги:*', ...c.lines.map(l => `• ${tgEsc(l[0])} — ${fmt(l[1])}`), '',
-    `*Итого:* ${fmt(c.price)}`, `*Время работы:* ${timeText(c.hours)}`, '',
-    `*Клиент:* ${tgEsc(name)}`, `*Контакт:* ${tgEsc(contact)}`].join('\n');
-}
 function resetModal(){ $('#formbox').classList.remove('hidden'); $('#okbox').classList.add('hidden'); $('#send').disabled = false; $('#send').textContent = 'Отправить заявку мастеру'; $('#tg').classList.remove('on'); setStatus('', true); }
 async function sendOrder(){
   const n = $('#cn').value.trim(), p = $('#cp').value.trim(), btn = $('#send');
   if (!n || !p) { setStatus('Укажите имя и телефон или Telegram.', false); return; }
-  const plain = updateModal(), md = orderMd(n,p);
-  const token = String(CONFIG.BOT_TOKEN || '').trim(), chat = String(CONFIG.CHAT_ID || '').trim();
+  const plain = updateModal();
+  const workerUrl = String(CONFIG.WORKER_URL || '').trim().replace(/\/+$/, '');
   const fallback = () => {
     $('#tg').classList.add('on');
     const w = window.open($('#tg').href, '_blank');
     setStatus(w ? 'Автоотправка недоступна — открыт Telegram с готовым текстом заказа. Нажмите «Отправить» в чате.' : 'Автоотправка недоступна. Нажмите «Написать в Telegram» — текст заказа уже подготовлен.', false);
   };
-  if (!token || !chat) { fallback(); return; }
+  if (!workerUrl || workerUrl.includes('YOUR-WORKER-NAME')) { fallback(); return; }
   btn.disabled = true; btn.textContent = 'Отправка...'; setStatus('', true);
   try {
     const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 12000);
-    const url = `https://api.telegram.org/bot${token}/sendMessage?chat_id=${encodeURIComponent(chat)}&parse_mode=Markdown&text=${encodeURIComponent(md)}`;
-    const r = await fetch(url, {signal: ctl.signal}); clearTimeout(to);
+    const r = await fetch(workerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: plain }),
+      signal: ctl.signal
+    });
+    clearTimeout(to);
     const j = await r.json();
-    if (!j.ok) throw new Error(j.description || 'Ошибка Telegram API');
+    if (!r.ok || !j.ok) throw new Error(j.error || j.description || 'Ошибка отправки через прокси');
     $('#formbox').classList.add('hidden'); $('#okbox').classList.remove('hidden');
   } catch (e) {
-    console.warn('Telegram:', e);
+    console.warn('Worker proxy:', e);
     btn.disabled = false; btn.textContent = 'Отправить заявку мастеру'; fallback();
   }
 }
